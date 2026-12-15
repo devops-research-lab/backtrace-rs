@@ -1,124 +1,83 @@
-# This workflow checks if a PR commit has changed the size of a hello world Rust program.
-# It downloads Rustc and compiles two versions of a stage0 compiler - one using the base commit
-# of the PR, and one using the latest commit in the PR.
-# If the size of the hello world program has changed, it posts a comment to the PR.
 name: Check binary size
-
 on:
-  pull_request_target:
-    branches:
-      - master
-
+  push: null
 jobs:
-  test:
+  measure:
     name: Check binary size
     runs-on: ubuntu-latest
     permissions:
-      pull-requests: write
+      contents: read
     env:
-      # This cannot be used as a context variable in the 'uses' key later. If it
-      # changes, update those steps too.
       BACKTRACE_DIR: backtrace
       RUSTC_DIR: rustc
       TEST_MAIN_RS: foo.rs
       BASE_COMMIT: ${{ github.event.pull_request.base.sha }}
       HEAD_COMMIT: ${{ github.event.pull_request.head.sha }}
+    outputs:
+      binary-size-reference: ${{ steps.size-reference.outputs.test-binary-size }}
+      binary-size-updated: ${{ steps.size-updated.outputs.test-binary-size }}
     steps:
-      - name: Print info
-        shell: bash
-        run: |
-          echo "Current SHA: $HEAD_COMMIT"
-          echo "Base SHA: $BASE_COMMIT"
-      # Note: the backtrace source that's cloned here is NOT the version to be
-      # patched in to std. It's cloned here to access the Github action for
-      # building the test binary and measuring its size.
-      - name: Clone backtrace to access Github action
-        uses: actions/checkout@v3
-        with:
-          path: ${{ env.BACKTRACE_DIR }}
-      - name: Clone Rustc
-        uses: actions/checkout@v3
-        with:
-          repository: rust-lang/rust
-          path: ${{ env.RUSTC_DIR }}
-      - name: Set up std repository and backtrace submodule for size test
-        shell: bash
-        working-directory: ${{ env.RUSTC_DIR }}
-        env:
-          PR_SOURCE_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-        run: |
-          # Bootstrap config
-          cat <<EOF > config.toml
-          [llvm]
-          download-ci-llvm = true
-          [rust]
-          incremental = false
-          EOF
+    - name: Print info
+      shell: bash
+      run: 'echo "Current SHA: $HEAD_COMMIT"
 
-          # Test program source
-          cat <<EOF > $TEST_MAIN_RS
-          fn main() {
-            panic!();
-          }
-          EOF
+        echo "Base SHA: $BASE_COMMIT"
 
-          git submodule update --init library/backtrace
-
-          cd library/backtrace
-          git remote add head-pr "https://github.com/$PR_SOURCE_REPO"
-          git fetch --all
-      - name: Build binary with base version of backtrace
-        uses: ./backtrace/.github/actions/build-with-patched-std
-        with:
-          backtrace-commit: ${{ env.BASE_COMMIT }}
-          main-rs: ${{ env.TEST_MAIN_RS }}
-          rustc-dir: ${{ env.RUSTC_DIR }}
-        id: size-reference
-      - name: Build binary with PR version of backtrace
-        uses: ./backtrace/.github/actions/build-with-patched-std
-        with:
-          backtrace-commit: ${{ env.HEAD_COMMIT }}
-          main-rs: ${{ env.TEST_MAIN_RS }}
-          rustc-dir: ${{ env.RUSTC_DIR }}
-        id: size-updated
-      - name: Post a PR comment if the size has changed
-        uses: actions/github-script@v6
-        env:
-          SIZE_REFERENCE: ${{ steps.size-reference.outputs.test-binary-size }}
-          SIZE_UPDATED: ${{ steps.size-updated.outputs.test-binary-size }}
-        with:
-          script: |
-            const reference = process.env.SIZE_REFERENCE;
-            const updated = process.env.SIZE_UPDATED;
-
-            if (!(reference > 0)) {
-              core.setFailed(`Reference size invalid: ${reference}`);
-              return;
-            }
-
-            if (!(updated > 0)) {
-              core.setFailed(`Updated size invalid: ${updated}`);
-              return;
-            }
-
-            const diff = updated - reference;
-            const plus = diff > 0 ? "+" : "";
-            const diff_str = `${plus}${diff}B`;
-
-            if (diff !== 0) {
-              const percent = (((updated / reference) - 1) * 100).toFixed(2);
-              // The body is created here and wrapped so "weirdly" to avoid whitespace at the start of the lines,
-              // which is interpreted as a code block by Markdown.
-              const body = `Below is the size of a hello-world Rust program linked with libstd with backtrace.
-
-            Original binary size: **${reference}B**
-            Updated binary size: **${updated}B**
-            Difference: **${diff_str}** (${percent}%)`;
-
-              github.rest.issues.createComment({
-                issue_number: context.issue.number,
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                body
-              })
-            }
+        '
+    - name: Clone backtrace to access Github action
+      uses: actions/checkout@v3
+      with:
+        path: ${{ env.BACKTRACE_DIR }}
+    - name: Clone Rustc
+      uses: actions/checkout@v3
+      with:
+        repository: rust-lang/rust
+        path: ${{ env.RUSTC_DIR }}
+    - name: Set up std repository and backtrace submodule for size test
+      shell: bash
+      working-directory: ${{ env.RUSTC_DIR }}
+      env:
+        PR_SOURCE_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+      run: "# Bootstrap config\ncat <<EOF > config.toml\n[llvm]\ndownload-ci-llvm = true\n[rust]\nincremental\
+        \ = false\nEOF\n\n# Test program source\ncat <<EOF > $TEST_MAIN_RS\nfn main() {\n  panic!();\n\
+        }\nEOF\n\ngit submodule update --init library/backtrace\n\ncd library/backtrace\ngit remote add\
+        \ head-pr \"https://github.com/$PR_SOURCE_REPO\"\ngit fetch --all\n"
+    - name: Build binary with base version of backtrace
+      uses: ./backtrace/.github/actions/build-with-patched-std
+      with:
+        backtrace-commit: ${{ env.BASE_COMMIT }}
+        main-rs: ${{ env.TEST_MAIN_RS }}
+        rustc-dir: ${{ env.RUSTC_DIR }}
+      id: size-reference
+    - name: Build binary with PR version of backtrace
+      uses: ./backtrace/.github/actions/build-with-patched-std
+      with:
+        backtrace-commit: ${{ env.HEAD_COMMIT }}
+        main-rs: ${{ env.TEST_MAIN_RS }}
+        rustc-dir: ${{ env.RUSTC_DIR }}
+      id: size-updated
+  report:
+    name: Report binary size changes
+    runs-on: ubuntu-latest
+    needs: measure
+    permissions:
+      pull-requests: write
+    steps:
+    - name: Post a PR comment if the size has changed
+      uses: actions/github-script@v6
+      env:
+        SIZE_REFERENCE: ${{ needs.measure.outputs.binary-size-reference }}
+        SIZE_UPDATED: ${{ needs.measure.outputs.binary-size-updated }}
+      with:
+        script: "const reference = process.env.SIZE_REFERENCE;\nconst updated = process.env.SIZE_UPDATED;\n\
+          \nif (!(reference > 0)) {\n  core.setFailed(`Reference size invalid: ${reference}`);\n  return;\n\
+          }\n\nif (!(updated > 0)) {\n  core.setFailed(`Updated size invalid: ${updated}`);\n  return;\n\
+          }\n\nconst diff = updated - reference;\nconst plus = diff > 0 ? \"+\" : \"\";\nconst diff_str\
+          \ = `${plus}${diff}B`;\n\nif (diff !== 0) {\n  const percent = (((updated / reference) - 1)\
+          \ * 100).toFixed(2);\n  // The body is created here and wrapped so \"weirdly\" to avoid whitespace\
+          \ at the start of the lines,\n  // which is interpreted as a code block by Markdown.\n  const\
+          \ body = `Below is the size of a hello-world Rust program linked with libstd with backtrace.\n\
+          \nOriginal binary size: **${reference}B**\nUpdated binary size: **${updated}B**\nDifference:\
+          \ **${diff_str}** (${percent}%)`;\n\n  github.rest.issues.createComment({\n    issue_number:\
+          \ context.issue.number,\n    owner: context.repo.owner,\n    repo: context.repo.repo,\n    body\n\
+          \  })\n}\n"
